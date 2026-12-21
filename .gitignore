@@ -1,16 +1,17 @@
-node_modules/
-dist/
-build/
-coverage/
+# .NET build artifacts
+bin/
+obj/
+*.user
+*.suo
+*.vs/
 
+# Secrets & local configs (keep appsettings.Development.json out of Git)
+appsettings.Development.json
 .env
 .env.*
-!.env.example
 
-*.log
-.DS_Store
-Thumbs.db
+# Node / Vite frontend (for Phase 3)
+node_modules/
+dist/
 
-.expo/
-apps/mobile/android/
-apps/mobile/ios/
+db/
