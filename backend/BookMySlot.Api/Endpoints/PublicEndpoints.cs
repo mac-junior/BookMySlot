@@ -13,28 +13,33 @@ public static class PublicEndpoints
         var group = app.MapGroup("/api/public").WithTags("Public");
 
         // GET /api/public/institutions — directory with today's live open slot counts
-        group.MapGet("/institutions", async (BookMySlotDbContext db, CancellationToken ct) =>
-        {
-            var todayStart = DateTimeOffset.UtcNow.Date;
-            var todayEnd = todayStart.AddDays(1);
+group.MapGet("/institutions", async (BookMySlotDbContext db, CancellationToken ct) =>
+{
+    var now = DateTimeOffset.UtcNow;
+    var (_, todayEnd) = GetUtcDayBounds(DateOnly.FromDateTime(now.UtcDateTime));
 
-            var institutions = await db.Institutions
-                .Where(i => i.IsActive)
-                .OrderBy(i => i.Name)
-                .Select(i => new InstitutionSummaryDto(
-                    i.Id,
-                    i.Name,
-                    i.Slug,
-                    i.Location,
-                    i.CompanyPhone,
-                    i.Services
-                        .Where(s => s.IsActive)
-                        .SelectMany(s => s.TimeSlots)
-                        .Count(t => t.IsAvailable && t.StartTime >= todayStart && t.StartTime < todayEnd)))
-                .ToListAsync(ct);
+    var institutions = await db.Institutions
+        .Where(i => i.IsActive)
+        .OrderBy(i => i.Name)
+        .Select(i => new InstitutionSummaryDto(
+            i.Id,
+            i.Name,
+            i.Slug,
+            i.Location,
+            i.CompanyPhone,
+            i.Services
+                .Where(s => s.IsActive)
+                .SelectMany(s => s.TimeSlots.Select(t => new
+                {
+                    t.IsAvailable,
+                    t.StartTime,
+                    GraceEnd = t.StartTime.AddMinutes(s.GracePeriodMins)
+                }))
+                .Count(x => x.IsAvailable && x.StartTime < todayEnd && x.GraceEnd > now)))
+        .ToListAsync(ct);
 
-            return Results.Ok(institutions);
-        });
+    return Results.Ok(institutions);
+});
 
         // GET /api/public/institutions/{slug}/services — services for one branch
         group.MapGet("/institutions/{slug}/services", async (string slug, BookMySlotDbContext db, CancellationToken ct) =>
@@ -48,7 +53,7 @@ public static class PublicEndpoints
             return Results.Ok(services);
         });
 
-        // GET /api/public/services/{serviceId}/slots — open slots for a service (optional date)
+        // GET /api/public/services/{serviceId}/slots — open slots for a service (optional UTC date)
         group.MapGet("/services/{serviceId:guid}/slots", async (
             Guid serviceId,
             DateOnly? date,
@@ -56,8 +61,7 @@ public static class PublicEndpoints
             CancellationToken ct) =>
         {
             var targetDate = date ?? DateOnly.FromDateTime(DateTime.UtcNow);
-            var dayStart = new DateTimeOffset(targetDate.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
-            var dayEnd = dayStart.AddDays(1);
+            var (dayStart, dayEnd) = GetUtcDayBounds(targetDate);
 
             var slots = await db.TimeSlots
                 .Where(t => t.ServiceId == serviceId && t.StartTime >= dayStart && t.StartTime < dayEnd)
@@ -92,6 +96,12 @@ public static class PublicEndpoints
                 return Results.Conflict(new { error = "This slot is no longer available." });
             }
 
+            var graceExpiresAt = slot.StartTime.AddMinutes(slot.Service.GracePeriodMins).ToUniversalTime();
+            if (DateTimeOffset.UtcNow > graceExpiresAt)
+            {
+                return Results.Conflict(new { error = "This time slot has already passed." });
+            }
+
             var phone = request.CustomerPhone.Trim();
             var institutionId = slot.Service.InstitutionId;
 
@@ -106,16 +116,18 @@ public static class PublicEndpoints
                 return Results.Conflict(new { error = "This phone number already has an active booking here." });
             }
 
+            var bookingCode = await GenerateUniqueBookingCodeAsync(db, ct);
+
             var booking = new Booking
             {
                 Id = Guid.NewGuid(),
                 SlotId = slot.Id,
                 InstitutionId = institutionId,
-                BookingCode = GenerateBookingCode(),
+                BookingCode = bookingCode,
                 CustomerName = request.CustomerName.Trim(),
                 CustomerPhone = phone,
                 Status = BookingStatuses.Booked,
-                GraceExpiresAt = slot.StartTime.AddMinutes(slot.Service.GracePeriodMins),
+                GraceExpiresAt = graceExpiresAt,
                 CreatedAt = DateTimeOffset.UtcNow
             };
 
@@ -129,7 +141,7 @@ public static class PublicEndpoints
             }
             catch (DbUpdateException)
             {
-                // Catches rare simultaneous clicks hitting uq_active_booking_per_slot.
+                // Catches rare simultaneous clicks hitting uq_active_booking_per_slot or booking_code.
                 await tx.RollbackAsync(ct);
                 return Results.Conflict(new { error = "Slot was just booked by someone else." });
             }
@@ -143,7 +155,7 @@ public static class PublicEndpoints
                 booking.Status,
                 slot.StartTime,
                 booking.GraceExpiresAt));
-        });
+        }).RequireRateLimiting("public-write");
 
         // GET /api/public/bookings/{code} — lookup ticket & live grace deadline
         group.MapGet("/bookings/{code}", async (string code, BookMySlotDbContext db, CancellationToken ct) =>
@@ -188,10 +200,29 @@ public static class PublicEndpoints
             await db.SaveChangesAsync(ct);
 
             return Results.Created($"/api/public/reviews/{review.Id}", new { review.Id });
-        });
+        }).RequireRateLimiting("public-write");
     }
 
-    // Generates a short ticket code like BMS-4829.
-    private static string GenerateBookingCode() =>
-        $"BMS-{Random.Shared.Next(1000, 9999)}";
+    // Anchors day boundaries strictly to UTC (+00:00) for Npgsql timestamptz queries.
+    private static (DateTimeOffset Start, DateTimeOffset End) GetUtcDayBounds(DateOnly date)
+    {
+        var start = new DateTimeOffset(date.Year, date.Month, date.Day, 0, 0, 0, TimeSpan.Zero);
+        return (start, start.AddDays(1));
+    }
+
+    // Retries briefly if a generated BMS-XXXX ticket code already exists.
+    private static async Task<string> GenerateUniqueBookingCodeAsync(BookMySlotDbContext db, CancellationToken ct)
+    {
+        for (var attempt = 0; attempt < 10; attempt++)
+        {
+            var candidate = $"BMS-{Random.Shared.Next(1000, 9999)}";
+            var exists = await db.Bookings.AnyAsync(b => b.BookingCode == candidate, ct);
+            if (!exists)
+            {
+                return candidate;
+            }
+        }
+
+        return $"BMS-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}";
+    }
 }

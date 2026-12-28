@@ -105,10 +105,11 @@ public static class InstitutionEndpoints
             var cursor = request.StartTime;
             var created = 0;
 
-            while (cursor.Add(step.ToTimeSpanOrThrow()) <= request.EndTime)
+            while (cursor.Add(step) <= request.EndTime)
             {
+                var nextCursor = cursor.Add(step);
                 var slotStartLocal = request.Date.ToDateTime(cursor);
-                var slotEndLocal = request.Date.ToDateTime(cursor.Add(step.ToTimeSpanOrThrow()));
+                var slotEndLocal = request.Date.ToDateTime(nextCursor);
 
                 var startUtc = new DateTimeOffset(slotStartLocal, watZone.GetUtcOffset(slotStartLocal)).ToUniversalTime();
                 var endUtc = new DateTimeOffset(slotEndLocal, watZone.GetUtcOffset(slotEndLocal)).ToUniversalTime();
@@ -129,14 +130,14 @@ public static class InstitutionEndpoints
                     created++;
                 }
 
-                cursor = cursor.Add(step.ToTimeSpanOrThrow());
+                cursor = nextCursor;
             }
 
             await db.SaveChangesAsync(ct);
             return Results.Ok(new { generated = created });
         });
 
-        // GET /api/institution/bookings — today's bookings for this institution
+        // GET /api/institution/bookings — today's bookings for this institution (UTC day bounds)
         group.MapGet("/bookings", async (ClaimsPrincipal user, BookMySlotDbContext db, CancellationToken ct) =>
         {
             if (!TryGetInstitutionId(user, out var institutionId))
@@ -144,8 +145,7 @@ public static class InstitutionEndpoints
                 return Results.Unauthorized();
             }
 
-            var todayStart = DateTimeOffset.UtcNow.Date;
-            var todayEnd = todayStart.AddDays(1);
+            var (todayStart, todayEnd) = GetUtcDayBounds(DateOnly.FromDateTime(DateTime.UtcNow));
 
             var bookings = await db.Bookings
                 .Where(b => b.InstitutionId == institutionId && b.Slot.StartTime >= todayStart && b.Slot.StartTime < todayEnd)
@@ -240,5 +240,10 @@ public static class InstitutionEndpoints
         return Guid.TryParse(raw, out institutionId);
     }
 
-    private static TimeSpan ToTimeSpanOrThrow(this TimeSpan span) => span;
+    // Anchors day boundaries strictly to UTC (+00:00) for Npgsql timestamptz queries.
+    private static (DateTimeOffset Start, DateTimeOffset End) GetUtcDayBounds(DateOnly date)
+    {
+        var start = new DateTimeOffset(date.Year, date.Month, date.Day, 0, 0, 0, TimeSpan.Zero);
+        return (start, start.AddDays(1));
+    }
 }

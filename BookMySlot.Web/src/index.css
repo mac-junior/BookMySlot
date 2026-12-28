@@ -1,0 +1,16 @@
+@import "tailwindcss";
+
+@theme {
+  --color-slate-navy: #0F172A;
+  --color-institutional-cobalt: #1D4ED8;
+  --color-soft-alabaster: #F8FAFC;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--color-soft-alabaster);
+    color: var(--color-slate-navy);
+    font-family: Inter, system-ui, -apple-system, sans-serif;
+  }
+}

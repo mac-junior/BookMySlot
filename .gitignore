@@ -1,17 +1,32 @@
-# .NET build artifacts
+# .NET / EF Core
 bin/
 obj/
+backend/**/bin/
+backend/**/obj/
 *.user
 *.suo
 *.vs/
-
-# Secrets & local configs (keep appsettings.Development.json out of Git)
+backend/**/*.user
 appsettings.Development.json
+backend/**/appsettings.Development.json
+
+# Secrets & local configs
 .env
 .env.*
+BookMySlot.Web/.env*
+!.env.example
 
-# Node / Vite frontend (for Phase 3)
+# Node / Vite frontend
 node_modules/
 dist/
+BookMySlot.Web/node_modules/
+BookMySlot.Web/dist/
 
+# Local DB artifacts
 db/
+
+# OS / Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
