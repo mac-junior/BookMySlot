@@ -1,13 +1,14 @@
-// --- AUTH & PASSWORD GATE ---
-export interface AuthResponse {
-  token: string
-  institutionId: string
-  name: string
-  slug: string
-  mustChangePassword: boolean
-}
 
-// --- PUBLIC DIRECTORY & SLOTS ---
+ // --- SUBSCRIPTION ---
+export type SubscriptionStatus =
+  | 'TRIAL'
+  | 'ACTIVE'
+  | 'PAST_DUE'
+  | 'EXPIRED'
+
+export type BillingPlanId = 'daily' | 'monthly' | 'annual'
+
+// --- PUBLIC DIRECTORY ---
 export interface InstitutionSummary {
   id: string
   name: string
@@ -15,25 +16,65 @@ export interface InstitutionSummary {
   location: string
   companyPhone: string
   availableSlotsToday: number
+  logoUrl?: string | null
 }
 
+// --- INSTITUTION PROFILE ---
+export interface InstitutionProfile {
+  id: string
+  name: string
+  slug: string
+  email: string
+  location: string
+  companyPhone: string
+  logoUrl?: string | null
+  isActive: boolean
+  frozenUntil?: string | null
+  freezeReason?: string | null
+  deletedAt?: string | null
+}
+
+export interface UpdateInstitutionProfilePayload {
+  name: string
+  location: string
+  companyPhone: string
+}
+
+export interface FreezeAccountPayload {
+  days: number
+  reason?: string
+}
+
+// --- SERVICES ---
 export interface ServiceItem {
   id: string
   name: string
-  description: string | null
+  description?: string | null
   slotDurationMins: number
   gracePeriodMins: number
+  isActive?: boolean
 }
 
+export interface UpsertServicePayload {
+  name: string
+  description?: string
+  slotDurationMins: number
+  gracePeriodMins: number
+  isActive: boolean
+}
+
+// --- TIME SLOTS ---
 export interface TimeSlot {
   id: string
+  serviceId: string
   startTime: string
   endTime: string
   isAvailable: boolean
 }
 
-// --- CUSTOMER BOOKING ---
+// --- CUSTOMER BOOKINGS ---
 export interface CreateBookingPayload {
+  serviceId?: string
   slotId: string
   customerName: string
   customerPhone: string
@@ -44,59 +85,89 @@ export interface BookingTicket {
   bookingCode: string
   institutionName: string
   serviceName: string
-  customerName: string
-  status: 'BOOKED' | 'CHECKED_IN' | 'COMPLETED' | 'EXPIRED'
   slotStartTime: string
   graceExpiresAt: string
+  status: string
+  customerName: string
+  customerPhone: string
 }
 
-// --- INSTITUTION MANAGEMENT ---
+// --- INSTITUTION BOOKINGS ---
 export interface InstitutionBooking {
   id: string
   bookingCode: string
   customerName: string
   customerPhone: string
-  status: 'BOOKED' | 'CHECKED_IN' | 'COMPLETED' | 'EXPIRED'
   slotStartTime: string
   graceExpiresAt: string
+  status: string
 }
 
+export type BookingQueueItem = InstitutionBooking
+
+// --- AUTHENTICATION ---
+export interface AuthResponse {
+  token: string
+  name: string
+  slug: string
+  mustChangePassword: boolean
+  subscriptionStatus?: SubscriptionStatus
+  trialEndsAt?: string | null
+  paidUntil?: string | null
+  logoUrl?: string | null
+}
+
+// --- REVIEWS ---
 export interface CreateReviewPayload {
-  rating: number
-  message: string
+  institutionId?: string
   authorName?: string
-}
-
-// --- PRIVACY-SAFE PLATFORM TELEMETRY (NO PII) ---
-export interface PlatformAuditEvent {
-  id: string
-  eventType:
-    | 'BOOKING_CREATED'
-    | 'BOOKING_CHECKED_IN'
-    | 'BOOKING_COMPLETED'
-    | 'BOOKING_EXPIRED'
-    | 'SLOTS_GENERATED'
-    | 'PASSWORD_CHANGED'
-    | 'REVIEW_SUBMITTED'
-  institutionSlug: string | null
-  actorRef: string // Hashed/pseudonymized ID, never phone or email
-  occurredAt: string
-}
-
-export interface PlatformReviewSummary {
-  id: string
   rating: number
   message: string
-  authorLabel: string // e.g. "Visitor" or first initial only
+}
+
+// --- ADMIN ---
+export interface AdminInstitutionRow {
+  id: string
+  name: string
+  slug: string
+  email: string
+  location: string
+  createdAt: string
+  lastLoginAt: string | null
+  subscriptionStatus: SubscriptionStatus
+  trialEndsAt: string | null
+  paidUntil: string | null
+  isBlocked: boolean
+}
+
+export interface AdminErrorLog {
+  id: string
+  userEmail: string | null
+  path: string
+  statusCode: number
+  message: string
   createdAt: string
 }
 
-export interface CreatorOverview {
-  activeInstitutions: number
-  slotsOpenToday: number
-  bookingsToday: number
-  expiredToday: number
-  reviewsCount: number
-  recentEvents: PlatformAuditEvent[]
-  reviews: PlatformReviewSummary[]
+export interface FeatureFlag {
+  key: string
+  label: string
+  enabled: boolean
+  updatedAt: string
+}
+
+export interface AdminAuditLog {
+  id: string
+  adminEmail: string
+  action: string
+  targetType: string
+  targetId: string
+  details: string | null
+  createdAt: string
+}
+
+export interface AdminBranchPreview {
+  institutionName: string
+  services: ServiceItem[]
+  bookings: InstitutionBooking[]
 }

@@ -1,100 +1,105 @@
-using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using BookMySlot.Api.Contracts;
 using BookMySlot.Api.Data;
+using BookMySlot.Api.Models;
 using BookMySlot.Api.Services;
 using Microsoft.EntityFrameworkCore;
 
 namespace BookMySlot.Api.Endpoints;
 
-// Minimal API endpoints for institution login and forced first-login password changes.
 public static class AuthEndpoints
 {
-    public static void MapAuthEndpoints(this WebApplication app)
+    public static IEndpointRouteBuilder MapAuthEndpoints(this IEndpointRouteBuilder app)
     {
-        var group = app.MapGroup("/api/auth").WithTags("Auth");
+        var group = app.MapGroup("/api/auth");
 
-        // POST /api/auth/login
         group.MapPost("/login", async (
             InstitutionLoginRequest request,
             BookMySlotDbContext db,
-            JwtTokenService jwtService,
+            JwtTokenService jwt,
             CancellationToken ct) =>
         {
-            var email = request.Email.Trim().ToLowerInvariant();
+            if (string.IsNullOrWhiteSpace(request.Email) || string.IsNullOrWhiteSpace(request.Password))
+                return Results.BadRequest(new { error = "Email and password are required." });
+
+            var normalizedEmail = request.Email.Trim().ToLowerInvariant();
             var institution = await db.Institutions
-                .FirstOrDefaultAsync(x => x.Email.ToLower() == email && x.IsActive, ct);
+                .FirstOrDefaultAsync(i => i.Email.ToLower() == normalizedEmail, ct);
 
-            // Verify BCrypt hash; allow temporary seed placeholder only until first reset.
-            var passwordValid = institution is not null &&
-                (institution.PasswordHash.StartsWith("$2")
-                    ? BCrypt.Net.BCrypt.Verify(request.Password, institution.PasswordHash)
-                    : institution.PasswordHash == request.Password);
-
-            if (institution is null || !passwordValid)
-            {
+            if (institution is null || !institution.IsActive)
                 return Results.Unauthorized();
-            }
 
-            var token = jwtService.GenerateToken(institution);
+            if (!BCrypt.Net.BCrypt.Verify(request.Password, institution.PasswordHash))
+                return Results.Unauthorized();
+
+            var token = jwt.CreateToken(institution);
+            var effectiveStatus = ComputeSubscriptionStatus(institution, DateTimeOffset.UtcNow);
+
             return Results.Ok(new AuthResponse(
-                token,
-                institution.Id,
-                institution.Name,
-                institution.Slug,
-                institution.MustChangePassword));
+                Token: token,
+                Name: institution.Name,
+                Slug: institution.Slug,
+                MustChangePassword: institution.MustChangePassword,
+                SubscriptionStatus: effectiveStatus,
+                TrialEndsAt: institution.TrialEndsAt,
+                PaidUntil: institution.PaidUntil
+            ));
         });
 
-        // POST /api/auth/change-password (allowed even when pwd_change_required=true)
         group.MapPost("/change-password", async (
             ChangePasswordRequest request,
             ClaimsPrincipal user,
             BookMySlotDbContext db,
-            JwtTokenService jwtService,
+            JwtTokenService jwt,
             CancellationToken ct) =>
         {
-            if (request.NewPassword.Length < 8)
-            {
-                return Results.BadRequest(new { error = "New password must be at least 8 characters." });
-            }
-
-            var sub = user.FindFirstValue(ClaimTypes.NameIdentifier)
-                ?? user.FindFirstValue(JwtRegisteredClaimNames.Sub);
-
-            if (!Guid.TryParse(sub, out var institutionId))
-            {
+            var rawId = user.FindFirstValue(ClaimTypes.NameIdentifier) ?? user.FindFirstValue("sub");
+            if (!Guid.TryParse(rawId, out var institutionId))
                 return Results.Unauthorized();
-            }
 
-            var institution = await db.Institutions.FirstOrDefaultAsync(x => x.Id == institutionId, ct);
-            if (institution is null)
-            {
-                return Results.NotFound();
-            }
+            if (string.IsNullOrWhiteSpace(request.NewPassword) || request.NewPassword.Length < 8)
+                return Results.BadRequest(new { error = "New password must be at least 8 characters." });
 
-            var currentValid = institution.PasswordHash.StartsWith("$2")
-                ? BCrypt.Net.BCrypt.Verify(request.CurrentPassword, institution.PasswordHash)
-                : institution.PasswordHash == request.CurrentPassword;
+            var institution = await db.Institutions
+                .FirstOrDefaultAsync(i => i.Id == institutionId, ct);
 
-            if (!currentValid)
-            {
+            if (institution is null || !institution.IsActive)
+                return Results.Unauthorized();
+
+            if (!BCrypt.Net.BCrypt.Verify(request.CurrentPassword, institution.PasswordHash))
                 return Results.BadRequest(new { error = "Current password is incorrect." });
-            }
 
-            // Hash new password, unlock dashboard access, and reissue a clean JWT.
             institution.PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.NewPassword);
             institution.MustChangePassword = false;
             institution.UpdatedAt = DateTimeOffset.UtcNow;
 
             await db.SaveChangesAsync(ct);
 
-            var freshToken = jwtService.GenerateToken(institution);
+            var token = jwt.CreateToken(institution);
+            var effectiveStatus = ComputeSubscriptionStatus(institution, DateTimeOffset.UtcNow);
+
             return Results.Ok(new AuthResponse(
-                freshToken,
-                institution.Id,
-                institution.Name,
-                institution.Slug,
-                institution.MustChangePassword));
+                Token: token,
+                Name: institution.Name,
+                Slug: institution.Slug,
+                MustChangePassword: institution.MustChangePassword,
+                SubscriptionStatus: effectiveStatus,
+                TrialEndsAt: institution.TrialEndsAt,
+                PaidUntil: institution.PaidUntil
+            ));
         }).RequireAuthorization();
+
+        return app;
+    }
+
+    private static string ComputeSubscriptionStatus(Institution institution, DateTimeOffset now)
+    {
+        if (string.Equals(institution.SubscriptionStatus, "ACTIVE", StringComparison.OrdinalIgnoreCase))
+            return institution.PaidUntil is null || institution.PaidUntil > now ? "ACTIVE" : "EXPIRED";
+
+        if (string.Equals(institution.SubscriptionStatus, "TRIAL", StringComparison.OrdinalIgnoreCase))
+            return institution.TrialEndsAt > now ? "TRIAL" : "EXPIRED";
+
+        return institution.SubscriptionStatus;
     }
 }

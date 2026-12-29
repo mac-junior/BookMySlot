@@ -16,8 +16,9 @@ var connectionString = builder.Configuration.GetConnectionString("DefaultConnect
 builder.Services.AddDbContext<BookMySlotDbContext>(options =>
     options.UseNpgsql(connectionString));
 
-// 2. App services & background expiry worker.
+// 2. App services, storage & background expiry worker.
 builder.Services.AddSingleton<JwtTokenService>();
+builder.Services.AddSingleton<IFileStorageService, LocalFileStorageService>();
 builder.Services.AddHostedService<SlotExpiryBackgroundService>();
 
 // 3. JWT authentication + forced first-login password-change gate.
@@ -82,6 +83,7 @@ if (app.Environment.IsDevelopment())
     app.MapOpenApi();
 }
 
+app.UseStaticFiles();
 app.UseCors("vite-dev");
 app.UseRateLimiter();
 app.UseAuthentication();
