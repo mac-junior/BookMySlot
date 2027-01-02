@@ -80,6 +80,38 @@ function statusBadgeClass(status: string) {
   }
 }
 
+function escapeCsvCell(value: string): string {
+  const safe = value.replace(/"/g, '""')
+  return /[",\n\r]/.test(safe) ? `"${safe}"` : safe
+}
+
+function exportBookingsCsv(bookings: ReadonlyArray<InstitutionBooking>, branchSlug: string) {
+  const headers = ['Ticket Code', 'Visitor Name', 'Phone', 'Slot Time', 'Grace Expires', 'Status']
+  const rows = bookings.map((b) => [
+    b.bookingCode,
+    b.customerName,
+    b.customerPhone,
+    new Date(b.slotStartTime).toLocaleString(),
+    new Date(b.graceExpiresAt).toLocaleString(),
+    b.status,
+  ])
+
+  const csv = [headers, ...rows]
+    .map((row) => row.map((cell) => escapeCsvCell(String(cell))).join(','))
+    .join('\r\n')
+
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  const dateStamp = new Date().toISOString().slice(0, 10)
+  link.href = url
+  link.download = `bookmyslot-${branchSlug || 'queue'}-${dateStamp}.csv`
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+  URL.revokeObjectURL(url)
+}
+
 function getTrialBanner(auth: AuthResponse, nowMs: number): {
   label: string
   detail: string
@@ -308,6 +340,23 @@ export function BranchDeskPage({ auth, onSignOut, onBackToPublic }: BranchDeskPa
         b.customerPhone.toUpperCase().includes(q)
     )
   }, [bookings, codeFilter])
+
+  const queueStats = useMemo(() => {
+    let pending = 0
+    let checkedIn = 0
+    let completed = 0
+    for (const b of bookings) {
+      if (b.status === 'BOOKED') pending += 1
+      else if (b.status === 'CHECKED_IN') checkedIn += 1
+      else if (b.status === 'COMPLETED') completed += 1
+    }
+    return {
+      total: bookings.length,
+      pending,
+      checkedIn,
+      completed,
+    }
+  }, [bookings])
 
   async function handleSaveProfile(e: React.FormEvent) {
     e.preventDefault()
@@ -714,105 +763,155 @@ export function BranchDeskPage({ auth, onSignOut, onBackToPublic }: BranchDeskPa
             )}
 
             {tab === 'queue' && (
-              <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
-                <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
-                  <input
-                    type="text"
-                    value={codeFilter}
-                    onChange={(e) => setCodeFilter(e.target.value)}
-                    placeholder="Filter by BMS code or visitor..."
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase text-[#0F172A] sm:w-64"
-                  />
-
-                  <button
-                    type="button"
-                    onClick={() => loadDeskData(true)}
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-semibold text-[#0F172A] hover:bg-slate-50 sm:w-auto"
-                  >
-                    {loading && <Spinner className="h-3.5 w-3.5" />}
-                    Refresh
-                  </button>
+              <div className="space-y-4">
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 sm:gap-4">
+                  <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                      Total Today
+                    </div>
+                    <div className="mt-1 text-2xl font-extrabold text-[#0F172A]">
+                      {queueStats.total}
+                    </div>
+                  </div>
+                  <div className="rounded-2xl border border-amber-200 bg-amber-50/60 p-4 shadow-sm">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-amber-800">
+                      Pending
+                    </div>
+                    <div className="mt-1 text-2xl font-extrabold text-amber-900">
+                      {queueStats.pending}
+                    </div>
+                  </div>
+                  <div className="rounded-2xl border border-blue-200 bg-blue-50/60 p-4 shadow-sm">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-[#1D4ED8]">
+                      Checked In
+                    </div>
+                    <div className="mt-1 text-2xl font-extrabold text-[#1D4ED8]">
+                      {queueStats.checkedIn}
+                    </div>
+                  </div>
+                  <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4 shadow-sm">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-800">
+                      Completed
+                    </div>
+                    <div className="mt-1 text-2xl font-extrabold text-emerald-900">
+                      {queueStats.completed}
+                    </div>
+                  </div>
                 </div>
 
-                <div className="overflow-x-auto">
-                  <table className="w-full min-w-[600px] text-left text-sm">
-                    <thead>
-                      <tr className="border-b border-slate-200 text-xs uppercase tracking-wider text-slate-500">
-                        <th className="py-3 pr-3">Ticket</th>
-                        <th className="py-3 pr-3">Visitor</th>
-                        <th className="py-3 pr-3">Slot</th>
-                        <th className="py-3 pr-3">Grace Ends</th>
-                        <th className="py-3 pr-3">Status</th>
-                        <th className="py-3 text-right">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {filteredBookings.length === 0 ? (
-                        <tr>
-                          <td colSpan={6} className="py-8 text-center text-slate-500">
-                            {loading ? 'Loading queue...' : 'No appointments match this filter.'}
-                          </td>
+                <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
+                  <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+                    <input
+                      type="text"
+                      value={codeFilter}
+                      onChange={(e) => setCodeFilter(e.target.value)}
+                      placeholder="Filter by BMS code or visitor..."
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase text-[#0F172A] sm:w-64"
+                    />
+
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                      <button
+                        type="button"
+                        disabled={filteredBookings.length === 0}
+                        onClick={() =>
+                          exportBookingsCsv(filteredBookings, profile?.slug ?? auth.slug)
+                        }
+                        className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-[#0F172A] hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
+                      >
+                        Export CSV
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => loadDeskData(true)}
+                        className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-semibold text-[#0F172A] hover:bg-slate-50 sm:w-auto"
+                      >
+                        {loading && <Spinner className="h-3.5 w-3.5" />}
+                        Refresh
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[600px] text-left text-sm">
+                      <thead>
+                        <tr className="border-b border-slate-200 text-xs uppercase tracking-wider text-slate-500">
+                          <th className="py-3 pr-3">Ticket</th>
+                          <th className="py-3 pr-3">Visitor</th>
+                          <th className="py-3 pr-3">Slot</th>
+                          <th className="py-3 pr-3">Grace Ends</th>
+                          <th className="py-3 pr-3">Status</th>
+                          <th className="py-3 text-right">Actions</th>
                         </tr>
-                      ) : (
-                        filteredBookings.map((item) => (
-                          <tr key={item.id}>
-                            <td className="py-3.5 pr-3 font-mono font-bold text-[#0F172A]">
-                              {item.bookingCode}
-                            </td>
-                            <td className="py-3.5 pr-3">
-                              <div className="font-medium text-[#0F172A]">{item.customerName}</div>
-                              <div className="text-xs text-slate-500">{item.customerPhone}</div>
-                            </td>
-                            <td className="py-3.5 pr-3 text-xs text-slate-600">
-                              {new Date(item.slotStartTime).toLocaleTimeString([], {
-                                hour: '2-digit',
-                                minute: '2-digit',
-                              })}
-                            </td>
-                            <td className="py-3.5 pr-3 text-xs text-slate-600">
-                              {new Date(item.graceExpiresAt).toLocaleTimeString([], {
-                                hour: '2-digit',
-                                minute: '2-digit',
-                              })}
-                            </td>
-                            <td className="py-3.5 pr-3">
-                              <span
-                                className={`rounded-full px-2.5 py-1 text-xs font-semibold ${statusBadgeClass(
-                                  item.status
-                                )}`}
-                              >
-                                {item.status}
-                              </span>
-                            </td>
-                            <td className="py-3.5 text-right">
-                              <div className="inline-flex gap-2">
-                                {item.status === 'BOOKED' && (
-                                  <button
-                                    type="button"
-                                    disabled={actionId === item.id}
-                                    onClick={() => handleCheckIn(item.id)}
-                                    className="rounded-lg bg-[#1D4ED8] px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
-                                  >
-                                    Check In
-                                  </button>
-                                )}
-                                {(item.status === 'BOOKED' || item.status === 'CHECKED_IN') && (
-                                  <button
-                                    type="button"
-                                    disabled={actionId === item.id}
-                                    onClick={() => handleComplete(item.id)}
-                                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-[#0F172A] hover:bg-slate-50 disabled:opacity-60"
-                                  >
-                                    Complete
-                                  </button>
-                                )}
-                              </div>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {filteredBookings.length === 0 ? (
+                          <tr>
+                            <td colSpan={6} className="py-8 text-center text-slate-500">
+                              {loading ? 'Loading queue...' : 'No appointments match this filter.'}
                             </td>
                           </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
+                        ) : (
+                          filteredBookings.map((item) => (
+                            <tr key={item.id}>
+                              <td className="py-3.5 pr-3 font-mono font-bold text-[#0F172A]">
+                                {item.bookingCode}
+                              </td>
+                              <td className="py-3.5 pr-3">
+                                <div className="font-medium text-[#0F172A]">{item.customerName}</div>
+                                <div className="text-xs text-slate-500">{item.customerPhone}</div>
+                              </td>
+                              <td className="py-3.5 pr-3 text-xs text-slate-600">
+                                {new Date(item.slotStartTime).toLocaleTimeString([], {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })}
+                              </td>
+                              <td className="py-3.5 pr-3 text-xs text-slate-600">
+                                {new Date(item.graceExpiresAt).toLocaleTimeString([], {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })}
+                              </td>
+                              <td className="py-3.5 pr-3">
+                                <span
+                                  className={`rounded-full px-2.5 py-1 text-xs font-semibold ${statusBadgeClass(
+                                    item.status
+                                  )}`}
+                                >
+                                  {item.status}
+                                </span>
+                              </td>
+                              <td className="py-3.5 text-right">
+                                <div className="inline-flex gap-2">
+                                  {item.status === 'BOOKED' && (
+                                    <button
+                                      type="button"
+                                      disabled={actionId === item.id}
+                                      onClick={() => handleCheckIn(item.id)}
+                                      className="rounded-lg bg-[#1D4ED8] px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+                                    >
+                                      Check In
+                                    </button>
+                                  )}
+                                  {(item.status === 'BOOKED' || item.status === 'CHECKED_IN') && (
+                                    <button
+                                      type="button"
+                                      disabled={actionId === item.id}
+                                      onClick={() => handleComplete(item.id)}
+                                      className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-[#0F172A] hover:bg-slate-50 disabled:opacity-60"
+                                    >
+                                      Complete
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               </div>
             )}
@@ -1156,7 +1255,6 @@ export function BranchDeskPage({ auth, onSignOut, onBackToPublic }: BranchDeskPa
             {tab === 'profile' && (
               <div className="space-y-6">
                 <div className="grid gap-6 lg:grid-cols-5">
-                  {/* Logo Upload Card */}
                   <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6 lg:col-span-2">
                     <h2 className="text-lg font-bold text-[#0F172A]">Branch Logo</h2>
                     <p className="text-xs text-slate-500">
@@ -1196,7 +1294,6 @@ export function BranchDeskPage({ auth, onSignOut, onBackToPublic }: BranchDeskPa
                     </div>
                   </div>
 
-                  {/* Details Form */}
                   <form
                     onSubmit={handleSaveProfile}
                     className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6 lg:col-span-3"
@@ -1280,9 +1377,7 @@ export function BranchDeskPage({ auth, onSignOut, onBackToPublic }: BranchDeskPa
                   </form>
                 </div>
 
-                {/* Slot Freeze, Account Freeze & Soft-Delete Controls */}
                 <div className="grid gap-6 lg:grid-cols-2">
-                  {/* Freeze Unused Slots + Account Freeze */}
                   <div className="space-y-5 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
                     <div>
                       <h2 className="text-lg font-bold text-[#0F172A]">Slot &amp; Account Freeze</h2>
@@ -1370,7 +1465,6 @@ export function BranchDeskPage({ auth, onSignOut, onBackToPublic }: BranchDeskPa
                     )}
                   </div>
 
-                  {/* Danger Zone: Soft-Delete Account */}
                   <div className="space-y-4 rounded-2xl border border-red-200 bg-white p-4 shadow-sm sm:p-6">
                     <div>
                       <h2 className="text-lg font-bold text-red-700">Delete Branch Account</h2>
